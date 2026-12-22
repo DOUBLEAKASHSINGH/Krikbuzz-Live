@@ -20,6 +20,7 @@
     "typecheck": "npm run typecheck --workspace=backend && npm run typecheck --workspace=frontend",
     "db:generate": "npm run db:generate --workspace=backend",
     "db:migrate": "npm run db:migrate --workspace=backend",
+    "db:seed": "npm run db:seed --workspace=backend",
     "db:studio": "npm run db:studio --workspace=backend",
     "infra:up": "docker compose up -d",
     "infra:down": "docker compose down"
