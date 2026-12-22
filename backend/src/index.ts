@@ -3,13 +3,13 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './lib/logger.js';
 import { disconnectPrisma } from './lib/prisma.js';
-import { disconnectRedis, redis } from './lib/redis.js';
+import { connectRedisPubSub, disconnectRedis } from './lib/redis.js';
 import { startDemoSimulator, stopDemoSimulator } from './services/simulator.js';
-import { createWebSocketServer } from './ws/server.js';
+import { createWebSocketHub } from './ws/hub.js';
 
 const app = createApp();
 const server = createServer(app);
-const wsHub = createWebSocketServer(server);
+const wsHub = createWebSocketHub(server);
 
 let isShuttingDown = false;
 
@@ -64,14 +64,7 @@ server.listen(env.PORT, () => {
     wsPath: '/ws',
   });
 
-  if (redis.status === 'wait') {
-    void redis.connect().catch((error: unknown) => {
-      const message = error instanceof Error ? error.message : String(error);
-      logger.warn('Redis unavailable at startup; continuing with local event bus', {
-        error: message,
-      });
-    });
-  }
+  void connectRedisPubSub();
 
   startDemoSimulator();
 });
