@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import type { Ball } from '../generated/prisma/client.js';
 import type { InningsScorecard, MatchScorecard } from '../services/scorecard.js';
+import type { LeaderboardEntry } from '../types/leaderboard.js';
 import { logger } from './logger.js';
 import { isRedisPubSubReady, MATCH_CHANNEL_PATTERN, pub, sub } from './redis.js';
 
@@ -43,7 +44,7 @@ export interface ChatBroadcastMessage {
 export interface LeaderboardBroadcastMessage {
   type: 'leaderboard';
   matchId: string;
-  entries: Record<string, unknown>[];
+  entries: LeaderboardEntry[];
 }
 
 export interface InningsSummaryBroadcastMessage {

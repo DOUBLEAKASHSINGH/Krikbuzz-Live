@@ -1,8 +1,9 @@
 import type { Ball, ExtraType, Match } from '../generated/prisma/client.js';
-import { emitMatchEvent } from '../lib/events.js';
+import { emitMatchEvent, publishMatchMessage } from '../lib/events.js';
 import { logger } from '../lib/logger.js';
 import { prisma } from '../lib/prisma.js';
 import { AppError } from '../middleware/error-handler.js';
+import { scorePredictionsForOver } from './predictions.js';
 import {
   computeInningsScorecard,
   computeMatchScorecard,
@@ -424,6 +425,7 @@ export async function resetMatchSimulation(matchId: string): Promise<{
 
     const match = await prisma.$transaction(async (tx) => {
       await tx.ball.deleteMany({ where: { matchId } });
+      await tx.prediction.deleteMany({ where: { matchId } });
       return tx.match.update({
         where: { id: matchId },
         data: {
@@ -440,6 +442,7 @@ export async function resetMatchSimulation(matchId: string): Promise<{
     }
 
     emitMatchEvent({ type: 'match_reset', matchId });
+    publishMatchMessage(matchId, { type: 'leaderboard', matchId, entries: [] });
     logger.info('Match simulation reset', { matchId });
 
     return {
@@ -509,7 +512,8 @@ export async function simulateNextBall(
     const lastBall = existingBalls[existingBalls.length - 1];
     const nextSeq = lastBall ? lastBall.seq + 1 : 1;
     const newLegalBallsInInnings = battingState.legalBalls + (draft.isLegal ? 1 : 0);
-    const completedOversAfter = Math.floor(newLegalBallsInInnings / 6);
+    // Track the active 1-indexed over so prediction locking (`over <= currentOver`) locks as soon as ball 1 is bowled.
+    const activeOverAfter = battingState.nextOver;
 
     const allBallsPreview = [
       ...existingBalls,
@@ -560,7 +564,7 @@ export async function simulateNextBall(
         where: { id: matchId },
         data: {
           currentInnings: activeInnings,
-          currentOver: completedOversAfter,
+          currentOver: activeOverAfter,
           status: finishedMatch ? 'COMPLETED' : 'LIVE',
         },
       });
@@ -574,6 +578,23 @@ export async function simulateNextBall(
       ball: createdBall,
       scorecard: updatedScorecard,
     });
+
+    const overCompleted = draft.isLegal && newLegalBallsInInnings % 6 === 0;
+    if (overCompleted || finishedInnings) {
+      const overRuns =
+        updatedInningsCard.overTotals.find((entry) => entry.over === createdBall.over)?.runs ?? 0;
+      try {
+        await scorePredictionsForOver(matchId, activeInnings, createdBall.over, overRuns);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.error('Failed to score predictions for over', {
+          matchId,
+          innings: activeInnings,
+          over: createdBall.over,
+          error: message,
+        });
+      }
+    }
 
     if (finishedMatch) {
       const innings1Final =
