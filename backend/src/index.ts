@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { createApp } from './app.js';
+import { app } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './lib/logger.js';
 import { disconnectPrisma } from './lib/prisma.js';
@@ -7,7 +7,6 @@ import { connectRedisPubSub, disconnectRedis } from './lib/redis.js';
 import { startDemoSimulator, stopDemoSimulator } from './services/simulator.js';
 import { createWebSocketHub } from './ws/hub.js';
 
-const app = createApp();
 const server = createServer(app);
 const wsHub = createWebSocketHub(server);
 

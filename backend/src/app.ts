@@ -31,3 +31,6 @@ export function createApp(): Express {
 
   return app;
 }
+
+export const app: Express = createApp();
+export default app;
