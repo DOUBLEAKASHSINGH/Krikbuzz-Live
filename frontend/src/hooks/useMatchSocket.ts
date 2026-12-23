@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getWebSocketUrl } from '../lib/api';
+import { loadOfflineSnapshot, saveOfflineSnapshot } from '../lib/offline-cache';
 import { deriveQuickScorecard } from '../lib/scorecard';
 import type {
   BallData,
@@ -23,19 +24,26 @@ interface MatchSocketState {
   matchResult: string | null;
   instanceId: string | null;
   connectionStatus: ConnectionStatus;
+  isOffline: boolean;
+  cachedSavedAt: string | null;
 }
 
-function createInitialState(): MatchSocketState {
+function createInitialState(matchId: string): MatchSocketState {
+  const snapshot = loadOfflineSnapshot(matchId);
+  const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+
   return {
-    balls: [],
-    lastSeq: 0,
-    scorecard: null,
+    balls: snapshot?.balls ?? [],
+    lastSeq: snapshot?.lastSeq ?? 0,
+    scorecard: snapshot?.scorecard ?? (snapshot?.balls.length ? deriveQuickScorecard(snapshot.balls) : null),
     liveLeaderboard: null,
     liveChatMessages: [],
     inningsSummaries: {},
     matchResult: null,
     instanceId: null,
-    connectionStatus: navigator.onLine ? 'reconnecting' : 'offline',
+    connectionStatus: offline ? 'offline' : 'reconnecting',
+    isOffline: offline,
+    cachedSavedAt: snapshot?.savedAt ?? null,
   };
 }
 
@@ -80,14 +88,15 @@ function mergeChatMessage(existing: readonly ChatMessage[], incoming: ChatMessag
 }
 
 export function useMatchSocket(matchId: string): MatchSocketState {
-  const [state, setState] = useState<MatchSocketState>(createInitialState);
-  const lastSeqRef = useRef<number>(0);
+  const [state, setState] = useState<MatchSocketState>(() => createInitialState(matchId));
+  const lastSeqRef = useRef<number>(state.lastSeq);
   const activeMatchRef = useRef<string>(matchId);
 
   useEffect(() => {
     activeMatchRef.current = matchId;
-    lastSeqRef.current = 0;
-    setState(createInitialState());
+    const hydrated = createInitialState(matchId);
+    lastSeqRef.current = hydrated.lastSeq;
+    setState(hydrated);
 
     let disposed = false;
     let attempt = 0;
@@ -107,13 +116,13 @@ export function useMatchSocket(matchId: string): MatchSocketState {
       }
       clearReconnectTimer();
       if (!navigator.onLine) {
-        setState((prev) => ({ ...prev, connectionStatus: 'offline' }));
+        setState((prev) => ({ ...prev, connectionStatus: 'offline', isOffline: true }));
         return;
       }
       const baseDelay = Math.min(MAX_BACKOFF_MS, INITIAL_BACKOFF_MS * 2 ** attempt);
       const jitter = Math.floor(Math.random() * 250);
       attempt += 1;
-      setState((prev) => ({ ...prev, connectionStatus: 'reconnecting' }));
+      setState((prev) => ({ ...prev, connectionStatus: 'reconnecting', isOffline: false }));
       reconnectTimer = window.setTimeout(() => {
         connect();
       }, baseDelay + jitter);
@@ -125,6 +134,11 @@ export function useMatchSocket(matchId: string): MatchSocketState {
       }
       clearReconnectTimer();
 
+      if (!navigator.onLine) {
+        setState((prev) => ({ ...prev, connectionStatus: 'offline', isOffline: true }));
+        return;
+      }
+
       const socket = new WebSocket(getWebSocketUrl(matchId, lastSeqRef.current));
       currentSocket = socket;
 
@@ -134,7 +148,7 @@ export function useMatchSocket(matchId: string): MatchSocketState {
           return;
         }
         attempt = 0;
-        setState((prev) => ({ ...prev, connectionStatus: 'live' }));
+        setState((prev) => ({ ...prev, connectionStatus: 'live', isOffline: false }));
       });
 
       socket.addEventListener('message', (event) => {
@@ -156,7 +170,12 @@ export function useMatchSocket(matchId: string): MatchSocketState {
 
         if (record.type === 'connected') {
           const instanceId = typeof record.instanceId === 'string' ? record.instanceId : null;
-          setState((prev) => ({ ...prev, instanceId, connectionStatus: 'live' }));
+          setState((prev) => ({
+            ...prev,
+            instanceId,
+            connectionStatus: 'live',
+            isOffline: false,
+          }));
           return;
         }
 
@@ -188,11 +207,14 @@ export function useMatchSocket(matchId: string): MatchSocketState {
           setState((prev) => {
             const nextBalls = mergeBall(prev.balls, incomingBall);
             const nextLastSeq = Math.max(prev.lastSeq, incomingBall.seq);
+            const nextScorecard = serverScorecard ?? deriveQuickScorecard(nextBalls);
+            const savedAt = saveOfflineSnapshot(matchId, nextScorecard, nextBalls, nextLastSeq);
             return {
               ...prev,
               balls: nextBalls,
               lastSeq: nextLastSeq,
-              scorecard: serverScorecard ?? deriveQuickScorecard(nextBalls),
+              scorecard: nextScorecard,
+              cachedSavedAt: savedAt,
             };
           });
           return;
@@ -205,12 +227,17 @@ export function useMatchSocket(matchId: string): MatchSocketState {
         ) {
           const targetSeq = record.seq;
           const commentaryText = record.commentary;
-          setState((prev) => ({
-            ...prev,
-            balls: prev.balls.map((ball) =>
+          setState((prev) => {
+            const nextBalls = prev.balls.map((ball) =>
               ball.seq === targetSeq ? { ...ball, commentary: commentaryText } : ball,
-            ),
-          }));
+            );
+            const savedAt = saveOfflineSnapshot(matchId, prev.scorecard, nextBalls, prev.lastSeq);
+            return {
+              ...prev,
+              balls: nextBalls,
+              cachedSavedAt: savedAt,
+            };
+          });
           return;
         }
 
@@ -276,24 +303,32 @@ export function useMatchSocket(matchId: string): MatchSocketState {
             typeof record.scorecard === 'object' && record.scorecard !== null
               ? (record.scorecard as MatchScorecard)
               : undefined;
-          setState((prev) => ({
-            ...prev,
-            matchResult: result,
-            ...(serverScorecard ? { scorecard: serverScorecard } : {}),
-          }));
+          setState((prev) => {
+            const nextScorecard = serverScorecard ?? prev.scorecard;
+            const savedAt = saveOfflineSnapshot(matchId, nextScorecard, prev.balls, prev.lastSeq);
+            return {
+              ...prev,
+              matchResult: result,
+              scorecard: nextScorecard,
+              cachedSavedAt: savedAt,
+            };
+          });
           return;
         }
 
         if (record.type === 'match_reset') {
           lastSeqRef.current = 0;
+          const emptyScorecard = deriveQuickScorecard([]);
+          const savedAt = saveOfflineSnapshot(matchId, emptyScorecard, [], 0);
           setState((prev) => ({
             ...prev,
             balls: [],
             lastSeq: 0,
-            scorecard: deriveQuickScorecard([]),
+            scorecard: emptyScorecard,
             inningsSummaries: {},
             matchResult: null,
             liveLeaderboard: [],
+            cachedSavedAt: savedAt,
           }));
         }
       });
@@ -315,6 +350,7 @@ export function useMatchSocket(matchId: string): MatchSocketState {
 
     const handleOnline = () => {
       attempt = 0;
+      setState((prev) => ({ ...prev, isOffline: false, connectionStatus: 'reconnecting' }));
       if (!currentSocket) {
         connect();
       }
@@ -322,7 +358,12 @@ export function useMatchSocket(matchId: string): MatchSocketState {
 
     const handleOffline = () => {
       clearReconnectTimer();
-      setState((prev) => ({ ...prev, connectionStatus: 'offline' }));
+      if (currentSocket) {
+        const socketToClose = currentSocket;
+        currentSocket = null;
+        socketToClose.close();
+      }
+      setState((prev) => ({ ...prev, connectionStatus: 'offline', isOffline: true }));
     };
 
     window.addEventListener('online', handleOnline);

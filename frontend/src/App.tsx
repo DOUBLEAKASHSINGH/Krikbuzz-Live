@@ -77,10 +77,19 @@ export function App() {
   const [chatError, setChatError] = useState<string | null>(null);
 
   const [userPredictions, setUserPredictions] = useState<PredictionRecord[]>([]);
+  const [onlineSyncTick, setOnlineSyncTick] = useState(0);
 
   const tabButtonRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
 
   const socket = useMatchSocket(selectedMatchId);
+
+  useEffect(() => {
+    const handleOnlineRefresh = () => setOnlineSyncTick((tick) => tick + 1);
+    window.addEventListener('online', handleOnlineRefresh);
+    return () => {
+      window.removeEventListener('online', handleOnlineRefresh);
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -98,7 +107,7 @@ export function App() {
         }
       })
       .catch((error: unknown) => {
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || !navigator.onLine) {
           return;
         }
         setMatchesError(
@@ -114,9 +123,14 @@ export function App() {
     return () => {
       controller.abort();
     };
-    // Run once on mount; live scores flow over WebSocket.
+    // Re-run on mount and when returning online; live scores flow over WebSocket.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [onlineSyncTick]);
+
+  useEffect(() => {
+    setLocalSentChat([]);
+    setUserPredictions([]);
+  }, [selectedMatchId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -128,8 +142,6 @@ export function App() {
     setIsLoadingChat(true);
     setChatError(null);
     setInitialChat([]);
-    setLocalSentChat([]);
-    setUserPredictions([]);
 
     fetchLeaderboard(selectedMatchId, controller.signal)
       .then((entries) => {
@@ -138,7 +150,7 @@ export function App() {
         }
       })
       .catch((error: unknown) => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && navigator.onLine) {
           setLeaderboardError(
             error instanceof Error ? error.message : 'Unable to fetch leaderboard.',
           );
@@ -157,7 +169,7 @@ export function App() {
         }
       })
       .catch((error: unknown) => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && navigator.onLine) {
           setChatError(error instanceof Error ? error.message : 'Unable to fetch chat history.');
         }
       })
@@ -170,7 +182,7 @@ export function App() {
     return () => {
       controller.abort();
     };
-  }, [selectedMatchId]);
+  }, [selectedMatchId, onlineSyncTick]);
 
   // Clear local predictions when the demo match loops back to seq 0.
   const prevLastSeqRef = useRef(socket.lastSeq);
@@ -293,7 +305,23 @@ export function App() {
       />
 
       <main className="page-shell mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 pt-4">
-        {matchesError && (
+        {socket.isOffline && (
+          <StatusBanner
+            tone="warn"
+            title="Offline mode — showing last synced score"
+            message={
+              socket.cachedSavedAt
+                ? `Last synced at ${new Date(socket.cachedSavedAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}. Missed balls will sync automatically when you reconnect.`
+                : 'No cached score found yet. Updates will sync automatically once online.'
+            }
+          />
+        )}
+
+        {matchesError && !socket.isOffline && (
           <StatusBanner
             tone="error"
             title="Could not load match list"
