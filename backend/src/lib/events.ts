@@ -31,14 +31,18 @@ export interface CommentaryBroadcastMessage {
   commentary: string;
 }
 
-export interface ChatBroadcastMessage {
-  type: 'chat';
-  matchId: string;
+export interface ChatMessagePayload {
   id: string;
   userId: string;
   userName: string;
   text: string;
   createdAt: string;
+}
+
+export interface ChatBroadcastMessage {
+  type: 'chat';
+  matchId: string;
+  message: ChatMessagePayload;
 }
 
 export interface LeaderboardBroadcastMessage {
