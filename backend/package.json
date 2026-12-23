@@ -12,7 +12,10 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "db:seed": "tsx prisma/seed.ts",
-    "db:studio": "prisma studio"
+    "db:studio": "prisma studio",
+    "test:unit": "tsx --test tests/unit/*.test.ts",
+    "test:contract": "tsx --test tests/contract.test.ts",
+    "test:load": "tsx scripts/load-test.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.1",

@@ -27,6 +27,33 @@ const PRISMA_TO_API_BUCKET: Record<PredictionBucket, ApiPredictionBucket> = {
 export const EXACT_MATCH_POINTS = 10;
 export const ADJACENT_MATCH_POINTS = 3;
 
+export function isPredictionOverLocked(
+  match: { status: 'LIVE' | 'COMPLETED'; currentInnings: number; currentOver: number },
+  targetInnings: number,
+  targetOver: number,
+  hasStartedBallInDb = false,
+): { locked: boolean; reason?: string } {
+  if (match.status === 'COMPLETED') {
+    return { locked: true, reason: 'Cannot submit predictions for a completed match' };
+  }
+  if (targetInnings < match.currentInnings) {
+    return { locked: true, reason: 'Cannot predict a previous innings' };
+  }
+  if (targetInnings === match.currentInnings && targetOver <= match.currentOver) {
+    return {
+      locked: true,
+      reason: `Over ${targetOver} in innings ${targetInnings} has already started and is locked`,
+    };
+  }
+  if (hasStartedBallInDb) {
+    return {
+      locked: true,
+      reason: `Over ${targetOver} in innings ${targetInnings} has already started and is locked`,
+    };
+  }
+  return { locked: false };
+}
+
 export function toPrismaBucket(bucket: ApiPredictionBucket): PredictionBucket {
   return API_TO_PRISMA_BUCKET[bucket];
 }

@@ -7,6 +7,7 @@ import { AppError } from '../middleware/error-handler.js';
 import {
   fromPrismaBucket,
   getMatchLeaderboard,
+  isPredictionOverLocked,
   toPrismaBucket,
 } from '../services/predictions.js';
 
@@ -45,22 +46,6 @@ predictionsRouter.post('/:id/predictions', requireAuth, async (req, res) => {
     throw new AppError(404, 'MATCH_NOT_FOUND', `Match '${matchId}' not found`);
   }
 
-  if (match.status === 'COMPLETED') {
-    throw new AppError(409, 'MATCH_COMPLETED', 'Cannot submit predictions for a completed match');
-  }
-
-  if (innings < match.currentInnings) {
-    throw new AppError(409, 'OVER_LOCKED', 'Cannot predict a previous innings');
-  }
-
-  if (innings === match.currentInnings && over <= match.currentOver) {
-    throw new AppError(
-      409,
-      'OVER_LOCKED',
-      `Over ${over} in innings ${innings} has already started and is locked`,
-    );
-  }
-
   const startedBall = await prisma.ball.findFirst({
     where: {
       matchId,
@@ -70,11 +55,12 @@ predictionsRouter.post('/:id/predictions', requireAuth, async (req, res) => {
     select: { id: true },
   });
 
-  if (startedBall) {
+  const lockCheck = isPredictionOverLocked(match, innings, over, Boolean(startedBall));
+  if (lockCheck.locked) {
     throw new AppError(
-      409,
-      'OVER_LOCKED',
-      `Over ${over} in innings ${innings} has already started and is locked`,
+      match.status === 'COMPLETED' ? 409 : 409,
+      match.status === 'COMPLETED' ? 'MATCH_COMPLETED' : 'OVER_LOCKED',
+      lockCheck.reason ?? 'This over is locked',
     );
   }
 

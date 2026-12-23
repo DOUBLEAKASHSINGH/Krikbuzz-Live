@@ -23,7 +23,10 @@
     "db:seed": "npm run db:seed --workspace=backend",
     "db:studio": "npm run db:studio --workspace=backend",
     "infra:up": "docker compose up -d",
-    "infra:down": "docker compose down"
+    "infra:down": "docker compose down",
+    "test:unit": "npm run test:unit --workspace=backend",
+    "test:contract": "npm run test:contract --workspace=backend",
+    "test:load": "npm run test:load --workspace=backend"
   },
   "devDependencies": {
     "concurrently": "^10.1.0"
