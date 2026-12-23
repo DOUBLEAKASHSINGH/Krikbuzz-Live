@@ -2,18 +2,22 @@
 
 :root {
   --target-size: 24px;
-  --surface-canvas: #f4f7f5;
+  --surface-canvas: #f2f6f3;
   --surface-card: #ffffff;
-  --surface-muted: #e8f0ec;
-  --surface-header: #064e3b;
+  --surface-muted: #e6eee9;
+  --surface-header: #063d2f;
+  --surface-input: #ffffff;
   --text-primary: #0f1f18;
-  --text-secondary: #3f574b;
+  --text-secondary: #435c50;
   --text-on-brand: #f2fbf7;
-  --border-subtle: #cfe0d7;
+  --border-subtle: #c8dad0;
+  --border-input: #7c9688;
   --accent-emerald: #047857;
   --accent-emerald-hover: #065f46;
   --status-ok-bg: #d1fae5;
   --status-ok-text: #065f46;
+  --status-info-bg: #dbeafe;
+  --status-info-text: #1e40af;
   --status-warn-bg: #fef3c7;
   --status-warn-text: #92400e;
   --status-err-bg: #fee2e2;
@@ -23,18 +27,22 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --surface-canvas: #0b1410;
+    --surface-canvas: #09120e;
     --surface-card: #11201a;
-    --surface-muted: #172b23;
-    --surface-header: #052e23;
-    --text-primary: #ebf5f0;
-    --text-secondary: #a4bfb2;
+    --surface-muted: #182c24;
+    --surface-header: #04291f;
+    --surface-input: #0c1914;
+    --text-primary: #ecf6f1;
+    --text-secondary: #a1bbb0;
     --text-on-brand: #f2fbf7;
-    --border-subtle: #244034;
+    --border-subtle: #254035;
+    --border-input: #4c6d5f;
     --accent-emerald: #10b981;
     --accent-emerald-hover: #34d399;
     --status-ok-bg: #064e3b;
     --status-ok-text: #a7f3d0;
+    --status-info-bg: #172554;
+    --status-info-text: #bfdbfe;
     --status-warn-bg: #451a03;
     --status-warn-text: #fde68a;
     --status-err-bg: #450a0a;
@@ -52,7 +60,7 @@
   html {
     background-color: var(--surface-canvas);
     color: var(--text-primary);
-    scroll-padding-top: calc(4.5rem + env(safe-area-inset-top, 0px));
+    scroll-padding-top: calc(9rem + env(safe-area-inset-top, 0px));
     scroll-padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px));
   }
 
@@ -82,14 +90,34 @@
     overflow-wrap: anywhere;
   }
 
-  button {
+  button,
+  select {
     min-block-size: var(--target-size);
-    min-inline-size: var(--target-size);
+  }
+
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible,
+  button:focus-visible {
+    outline: 2px solid var(--accent-emerald);
+    outline-offset: 2px;
   }
 }
 
+.visually-hidden {
+  position: absolute;
+  clip-path: inset(50%);
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  white-space: nowrap;
+}
+
 .site-header {
-  background-color: var(--surface-header);
+  background: linear-gradient(180deg, var(--surface-header) 0%, #053327 100%);
   color: var(--text-on-brand);
   padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
   padding-left: max(1rem, env(safe-area-inset-left, 0px));
@@ -100,28 +128,7 @@
 .page-shell {
   padding-left: max(1rem, env(safe-area-inset-left, 0px));
   padding-right: max(1rem, env(safe-area-inset-right, 0px));
-  padding-bottom: max(1.5rem, env(safe-area-inset-bottom, 0px));
-}
-
-.hero-title {
-  font-size: clamp(1.5rem, 1.15rem + 1.8vw, 2.5rem);
-  line-height: 1.15;
-}
-
-.status-grid-container {
-  container: status-grid / inline-size;
-}
-
-.status-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 1rem;
-}
-
-@container status-grid (inline-size > 36rem) {
-  .status-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  padding-bottom: max(1.75rem, env(safe-area-inset-bottom, 0px));
 }
 
 .surface-card {
@@ -135,6 +142,13 @@
 
 .text-muted {
   color: var(--text-secondary);
+}
+
+.field-input {
+  background-color: var(--surface-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border-input);
+  font-size: max(1rem, 1em);
 }
 
 .btn-primary {
@@ -153,12 +167,17 @@
 }
 
 .btn-secondary:hover:not(:disabled) {
-  filter: brightness(0.96);
+  filter: brightness(0.95);
 }
 
 .badge-ok {
   background-color: var(--status-ok-bg);
   color: var(--status-ok-text);
+}
+
+.badge-info {
+  background-color: var(--status-info-bg);
+  color: var(--status-info-text);
 }
 
 .badge-warn {
@@ -169,4 +188,118 @@
 .badge-err {
   background-color: var(--status-err-bg);
   color: var(--status-err-text);
+}
+
+/* Ball outcome badges */
+.ball-dot {
+  background-color: var(--surface-muted);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.ball-run {
+  background-color: #dcfce7;
+  color: #14532d;
+}
+
+.ball-four {
+  background-color: #0284c7;
+  color: #ffffff;
+}
+
+.ball-six {
+  background-color: #059669;
+  color: #ffffff;
+}
+
+.ball-wicket {
+  background-color: #dc2626;
+  color: #ffffff;
+}
+
+.ball-extra {
+  background-color: #f59e0b;
+  color: #1c1917;
+}
+
+@media (prefers-color-scheme: dark) {
+  .ball-run {
+    background-color: #14532d;
+    color: #bbf7d0;
+  }
+
+  .ball-four {
+    background-color: #0369a1;
+    color: #e0f2fe;
+  }
+
+  .ball-six {
+    background-color: #059669;
+    color: #ecfdf5;
+  }
+
+  .ball-wicket {
+    background-color: #b91c1c;
+    color: #fee2e2;
+  }
+
+  .ball-extra {
+    background-color: #b45309;
+    color: #fef3c7;
+  }
+}
+
+/* Native modal dialog scrolling and backdrop */
+dialog.auth-dialog {
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+}
+
+dialog.auth-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.auth-dialog::backdrop {
+  background-color: rgb(4 16 12 / 0.62);
+  backdrop-filter: blur(3px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Single-row accessible tabs with non-color underline indicator */
+.tablist {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: inline proximity;
+  border-block-end: 1px solid var(--border-subtle);
+  scrollbar-width: none;
+}
+
+.tablist::-webkit-scrollbar {
+  display: none;
+}
+
+.tablist [role="tab"] {
+  position: relative;
+  flex: none;
+  scroll-snap-align: start;
+  padding-inline: 0.9rem;
+  padding-block: 0.7rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.tablist [role="tab"][aria-selected="true"] {
+  color: var(--accent-emerald);
+}
+
+.tablist [role="tab"][aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  border-block-end: 3px solid var(--accent-emerald);
 }

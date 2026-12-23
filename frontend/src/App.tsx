@@ -1,283 +1,447 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { fetchHealth, getWebSocketUrl } from './lib/api';
-import type { HealthCheckState, WsConnectionState } from './types/api';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
+import { AskMatchTab } from './components/AskMatchTab';
+import { AuthModal } from './components/AuthModal';
+import { ChatTab } from './components/ChatTab';
+import { LiveFeedTab } from './components/LiveFeedTab';
+import { PredictionsTab } from './components/PredictionsTab';
+import { ScoreboardHeader } from './components/ScoreboardHeader';
+import { StatusBanner } from './components/Skeletons';
+import { useAuth } from './hooks/useAuth';
+import { useMatchSocket } from './hooks/useMatchSocket';
+import { fetchChatHistory, fetchLeaderboard, fetchMatches } from './lib/api';
+import type {
+  ChatMessage,
+  LeaderboardEntry,
+  MatchSummary,
+  PredictionRecord,
+  TabId,
+} from './types/match';
 
-interface WsIncomingMessage {
-  type?: unknown;
-  instanceId?: unknown;
-  timestamp?: unknown;
-}
+const ALL_TABS: readonly { id: TabId; label: string }[] = [
+  { id: 'feed', label: 'Live Feed' },
+  { id: 'predictions', label: 'Predictions & Board' },
+  { id: 'chat', label: 'Fan Chat' },
+  { id: 'ask', label: 'Ask the Match' },
+];
 
-function parseWsMessage(raw: unknown): WsIncomingMessage | null {
-  if (typeof raw !== 'string') {
-    return null;
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null ? (parsed as WsIncomingMessage) : null;
-  } catch {
-    return null;
-  }
+const DESKTOP_SIDE_TABS: readonly { id: Exclude<TabId, 'feed'>; label: string }[] = [
+  { id: 'predictions', label: 'Predictions & Board' },
+  { id: 'chat', label: 'Fan Chat' },
+  { id: 'ask', label: 'Ask the Match' },
+];
+
+function useIsDesktop(): boolean {
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(min-width: 1024px)').matches : false,
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const handleChange = (event: MediaQueryListEvent) => setIsDesktop(event.matches);
+    mq.addEventListener('change', handleChange);
+    return () => {
+      mq.removeEventListener('change', handleChange);
+    };
+  }, []);
+
+  return isDesktop;
 }
 
 export function App() {
-  const [health, setHealth] = useState<HealthCheckState>({ phase: 'loading' });
-  const [wsState, setWsState] = useState<WsConnectionState>({ status: 'connecting' });
-  const socketRef = useRef<WebSocket | null>(null);
+  const isDesktop = useIsDesktop();
+  const auth = useAuth();
 
-  const checkHealth = useCallback(async (signal?: AbortSignal) => {
-    setHealth({ phase: 'loading' });
-    const startedAt = performance.now();
-    try {
-      await fetchHealth(signal);
-      if (signal?.aborted) {
-        return;
-      }
-      setHealth({
-        phase: 'ok',
-        latencyMs: Math.max(1, Math.round(performance.now() - startedAt)),
-        checkedAt: new Date().toLocaleTimeString(),
+  const [matches, setMatches] = useState<MatchSummary[]>([]);
+  const [selectedMatchId, setSelectedMatchId] = useState('demo');
+  const [isLoadingMatches, setIsLoadingMatches] = useState(true);
+  const [matchesError, setMatchesError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<TabId>('feed');
+  const [sideTab, setSideTab] = useState<Exclude<TabId, 'feed'>>('predictions');
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+
+  const [initialLeaderboard, setInitialLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [isLoadingLeaderboard, setIsLoadingLeaderboard] = useState(true);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+
+  const [initialChat, setInitialChat] = useState<ChatMessage[]>([]);
+  const [localSentChat, setLocalSentChat] = useState<ChatMessage[]>([]);
+  const [isLoadingChat, setIsLoadingChat] = useState(true);
+  const [chatError, setChatError] = useState<string | null>(null);
+
+  const [userPredictions, setUserPredictions] = useState<PredictionRecord[]>([]);
+
+  const tabButtonRefs = useRef<Partial<Record<TabId, HTMLButtonElement | null>>>({});
+
+  const socket = useMatchSocket(selectedMatchId);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setIsLoadingMatches(true);
+    setMatchesError(null);
+
+    fetchMatches(controller.signal)
+      .then((list) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setMatches(list);
+        if (list.length > 0 && !list.some((m) => m.id === selectedMatchId)) {
+          setSelectedMatchId(list[0]!.id);
+        }
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        setMatchesError(
+          error instanceof Error ? error.message : 'Unable to load matches from backend.',
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setIsLoadingMatches(false);
+        }
       });
-    } catch (error) {
-      if (signal?.aborted) {
-        return;
-      }
-      setHealth({
-        phase: 'error',
-        message: error instanceof Error ? error.message : 'Unable to reach backend API',
-        checkedAt: new Date().toLocaleTimeString(),
-      });
-    }
+
+    return () => {
+      controller.abort();
+    };
+    // Run once on mount; live scores flow over WebSocket.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     const controller = new AbortController();
-    void checkHealth(controller.signal);
+
+    setIsLoadingLeaderboard(true);
+    setLeaderboardError(null);
+    setInitialLeaderboard([]);
+
+    setIsLoadingChat(true);
+    setChatError(null);
+    setInitialChat([]);
+    setLocalSentChat([]);
+    setUserPredictions([]);
+
+    fetchLeaderboard(selectedMatchId, controller.signal)
+      .then((entries) => {
+        if (!controller.signal.aborted) {
+          setInitialLeaderboard(entries);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setLeaderboardError(
+            error instanceof Error ? error.message : 'Unable to fetch leaderboard.',
+          );
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setIsLoadingLeaderboard(false);
+        }
+      });
+
+    fetchChatHistory(selectedMatchId, controller.signal)
+      .then((msgs) => {
+        if (!controller.signal.aborted) {
+          setInitialChat(msgs);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setChatError(error instanceof Error ? error.message : 'Unable to fetch chat history.');
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setIsLoadingChat(false);
+        }
+      });
+
     return () => {
       controller.abort();
     };
-  }, [checkHealth]);
+  }, [selectedMatchId]);
 
+  // Clear local predictions when the demo match loops back to seq 0.
+  const prevLastSeqRef = useRef(socket.lastSeq);
   useEffect(() => {
-    const socket = new WebSocket(getWebSocketUrl());
-    socketRef.current = socket;
+    if (prevLastSeqRef.current > 0 && socket.lastSeq === 0) {
+      setUserPredictions([]);
+    }
+    prevLastSeqRef.current = socket.lastSeq;
+  }, [socket.lastSeq]);
 
-    socket.addEventListener('open', () => {
-      setWsState((prev) =>
-        prev.status === 'open' ? prev : { status: 'open', instanceId: null, lastPongAt: null },
-      );
-    });
+  const activeMatch = useMemo(
+    () => matches.find((match) => match.id === selectedMatchId) ?? null,
+    [matches, selectedMatchId],
+  );
 
-    socket.addEventListener('message', (event) => {
-      const payload = parseWsMessage(event.data);
-      if (!payload) {
-        return;
-      }
-      if (payload.type === 'connected') {
-        setWsState((prev) => ({
-          status: 'open',
-          instanceId: typeof payload.instanceId === 'string' ? payload.instanceId : null,
-          lastPongAt: prev.status === 'open' ? prev.lastPongAt : null,
-        }));
-      } else if (payload.type === 'pong') {
-        setWsState((prev) => ({
-          status: 'open',
-          instanceId: prev.status === 'open' ? prev.instanceId : null,
-          lastPongAt: new Date().toLocaleTimeString(),
-        }));
-      }
-    });
+  const activeScorecard = socket.scorecard ?? activeMatch?.scorecard ?? null;
+  const currentInnings = activeScorecard?.currentInnings ?? activeMatch?.currentInnings ?? 1;
+  const leaderboard = socket.liveLeaderboard ?? initialLeaderboard;
 
-    socket.addEventListener('error', () => {
-      setWsState({ status: 'error' });
-    });
+  const mergedChatMessages = useMemo(() => {
+    const byId = new Map<string, ChatMessage>();
+    for (const msg of initialChat) {
+      byId.set(msg.id, msg);
+    }
+    for (const msg of socket.liveChatMessages) {
+      byId.set(msg.id, msg);
+    }
+    for (const msg of localSentChat) {
+      byId.set(msg.id, msg);
+    }
+    return Array.from(byId.values()).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }, [initialChat, socket.liveChatMessages, localSentChat]);
 
-    socket.addEventListener('close', () => {
-      setWsState({ status: 'closed' });
-    });
-
-    return () => {
-      socketRef.current = null;
-      socket.close();
-    };
+  const handleChatSent = useCallback((message: ChatMessage) => {
+    setLocalSentChat((prev) =>
+      prev.some((item) => item.id === message.id) ? prev : [...prev, message],
+    );
   }, []);
 
-  const handleSendPing = () => {
-    const socket = socketRef.current;
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ type: 'ping' }));
+  const handlePredictionSubmitted = useCallback((record: PredictionRecord) => {
+    setUserPredictions((prev) => {
+      const filtered = prev.filter(
+        (item) => !(item.innings === record.innings && item.over === record.over),
+      );
+      return [...filtered, record].sort((a, b) =>
+        a.innings !== b.innings ? a.innings - b.innings : a.over - b.over,
+      );
+    });
+  }, []);
+
+  const handleSelectMobileTab = (tabId: TabId) => {
+    setActiveTab(tabId);
+    if (tabId !== 'feed') {
+      setSideTab(tabId);
+    }
+    tabButtonRefs.current[tabId]?.scrollIntoView({
+      block: 'nearest',
+      inline: 'nearest',
+    });
+  };
+
+  const handleSelectSideTab = (tabId: Exclude<TabId, 'feed'>) => {
+    setSideTab(tabId);
+    setActiveTab(tabId);
+    tabButtonRefs.current[tabId]?.scrollIntoView({
+      block: 'nearest',
+      inline: 'nearest',
+    });
+  };
+
+  const handleTabKeyDown = <T extends TabId>(
+    event: KeyboardEvent<HTMLDivElement>,
+    tabs: readonly { id: T; label: string }[],
+    currentId: T,
+    select: (id: T) => void,
+  ) => {
+    const currentIndex = tabs.findIndex((t) => t.id === currentId);
+    if (currentIndex === -1) {
+      return;
+    }
+
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % tabs.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = tabs.length - 1;
+    }
+
+    if (nextIndex === null) {
+      return;
+    }
+    event.preventDefault();
+    const target = tabs[nextIndex];
+    if (target) {
+      select(target.id);
+      tabButtonRefs.current[target.id]?.focus();
     }
   };
 
+  const effectiveRightTab = isDesktop ? sideTab : activeTab;
+
   return (
     <div className="flex min-h-dvh flex-col">
-      <header className="site-header sticky top-0 z-10 shadow-sm">
-        <div className="mx-auto flex w-full max-w-3xl flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-emerald-400/20 ring-1 ring-emerald-300/40">
-              <svg
-                viewBox="0 0 24 24"
-                className="h-5 w-5 text-emerald-200"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                aria-hidden="true"
-              >
-                <circle cx="12" cy="12" r="9" />
-                <path d="M8.5 4.2c1.8 3.2 1.8 12.4 0 15.6" strokeDasharray="2 2" />
-                <path d="M15.5 4.2c-1.8 3.2-1.8 12.4 0 15.6" strokeDasharray="2 2" />
-              </svg>
-            </span>
-            <span className="text-base font-semibold tracking-tight">Krikbuzz Live</span>
+      <ScoreboardHeader
+        matches={matches}
+        selectedMatchId={selectedMatchId}
+        onSelectMatch={setSelectedMatchId}
+        scorecard={activeScorecard}
+        recentBalls={socket.balls}
+        matchResult={socket.matchResult}
+        connectionStatus={socket.connectionStatus}
+        instanceId={socket.instanceId}
+        isLoadingMatches={isLoadingMatches}
+        user={auth.user}
+        onOpenAuth={() => setAuthModalOpen(true)}
+      />
+
+      <main className="page-shell mx-auto flex w-full max-w-6xl flex-1 flex-col gap-4 pt-4">
+        {matchesError && (
+          <StatusBanner
+            tone="error"
+            title="Could not load match list"
+            message={matchesError}
+          />
+        )}
+
+        {!isDesktop && (
+          <div
+            role="tablist"
+            aria-label="Match views"
+            className="tablist -mx-1 px-1"
+            onKeyDown={(e) => handleTabKeyDown(e, ALL_TABS, activeTab, handleSelectMobileTab)}
+          >
+            {ALL_TABS.map((tab) => {
+              const selected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  ref={(el) => {
+                    tabButtonRefs.current[tab.id] = el;
+                  }}
+                  type="button"
+                  id={`tab-${tab.id}`}
+                  role="tab"
+                  aria-selected={selected}
+                  tabIndex={selected ? 0 : -1}
+                  onClick={() => handleSelectMobileTab(tab.id)}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        <div className={isDesktop ? 'grid grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)] items-start gap-6' : ''}>
+          {/* Live Feed panel: always visible on desktop left column; tab panel on mobile */}
+          <div
+            role={isDesktop ? 'region' : 'tabpanel'}
+            aria-labelledby={isDesktop ? 'desktop-feed-heading' : 'tab-feed'}
+            hidden={!isDesktop && activeTab !== 'feed'}
+          >
+            {isDesktop && (
+              <h2 id="desktop-feed-heading" className="mb-3 text-lg font-bold tracking-tight">
+                Live Feed
+              </h2>
+            )}
+            <LiveFeedTab
+              balls={socket.balls}
+              inningsSummaries={socket.inningsSummaries}
+              matchResult={socket.matchResult}
+              isLoading={isLoadingMatches || (socket.connectionStatus === 'reconnecting' && socket.balls.length === 0)}
+              error={matchesError}
+            />
           </div>
 
-          <span className="rounded-full bg-emerald-950/60 px-3 py-1 text-xs font-medium text-emerald-100 ring-1 ring-emerald-300/25">
-            Native WS &bull; TypeScript
-          </span>
+          {/* Interactive right column on desktop; switched tab panels on mobile */}
+          <div className={isDesktop ? 'sticky top-[calc(8.5rem+env(safe-area-inset-top,0px))] flex flex-col gap-3' : ''}>
+            {isDesktop && (
+              <div
+                role="tablist"
+                aria-label="Match tools"
+                className="tablist"
+                onKeyDown={(e) => handleTabKeyDown(e, DESKTOP_SIDE_TABS, sideTab, handleSelectSideTab)}
+              >
+                {DESKTOP_SIDE_TABS.map((tab) => {
+                  const selected = sideTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      ref={(el) => {
+                        tabButtonRefs.current[tab.id] = el;
+                      }}
+                      type="button"
+                      id={`tab-${tab.id}`}
+                      role="tab"
+                      aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
+                      onClick={() => handleSelectSideTab(tab.id)}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div
+              role="tabpanel"
+              aria-labelledby="tab-predictions"
+              hidden={effectiveRightTab !== 'predictions'}
+            >
+              <PredictionsTab
+                matchId={selectedMatchId}
+                match={activeMatch}
+                balls={socket.balls}
+                currentInnings={currentInnings}
+                leaderboard={leaderboard}
+                isLoadingLeaderboard={isLoadingLeaderboard}
+                leaderboardError={leaderboardError}
+                token={auth.token}
+                user={auth.user}
+                onOpenAuth={() => setAuthModalOpen(true)}
+                userPredictions={userPredictions}
+                onPredictionSubmitted={handlePredictionSubmitted}
+              />
+            </div>
+
+            <div
+              role="tabpanel"
+              aria-labelledby="tab-chat"
+              hidden={effectiveRightTab !== 'chat'}
+            >
+              <ChatTab
+                matchId={selectedMatchId}
+                messages={mergedChatMessages}
+                isLoading={isLoadingChat}
+                loadError={chatError}
+                token={auth.token}
+                user={auth.user}
+                onOpenAuth={() => setAuthModalOpen(true)}
+                onMessageSent={handleChatSent}
+              />
+            </div>
+
+            <div
+              role="tabpanel"
+              aria-labelledby="tab-ask"
+              hidden={effectiveRightTab !== 'ask'}
+            >
+              <AskMatchTab matchId={selectedMatchId} token={auth.token} />
+            </div>
+          </div>
         </div>
-      </header>
-
-      <main className="page-shell mx-auto flex w-full max-w-3xl flex-1 flex-col gap-6 pt-6">
-        <section className="surface-card rounded-2xl p-5 sm:p-6">
-          <p className="text-muted text-xs font-semibold tracking-wider uppercase">
-            Monorepo Initialized
-          </p>
-          <h1 className="hero-title mt-2 font-bold tracking-tight">
-            Real-time cricket scores, built for speed.
-          </h1>
-          <p className="text-muted mt-3 max-w-prose text-sm leading-relaxed sm:text-base">
-            The backend API, native WebSocket hub, Prisma PostgreSQL layer, Redis client, and
-            mobile-first React shell are wired up and ready for live scoring modules.
-          </p>
-        </section>
-
-        <section className="status-grid-container" aria-label="Service status">
-          <h2 className="mb-3 text-lg font-semibold tracking-tight">Live Connectivity</h2>
-          <div className="status-grid">
-            <article className="surface-card flex flex-col justify-between gap-4 rounded-2xl p-5">
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-base font-semibold">API Health</h3>
-                  {health.phase === 'loading' && (
-                    <span className="badge-warn rounded-full px-2.5 py-0.5 text-xs font-medium">
-                      Checking
-                    </span>
-                  )}
-                  {health.phase === 'ok' && (
-                    <span className="badge-ok rounded-full px-2.5 py-0.5 text-xs font-medium">
-                      Online
-                    </span>
-                  )}
-                  {health.phase === 'error' && (
-                    <span className="badge-err rounded-full px-2.5 py-0.5 text-xs font-medium">
-                      Offline
-                    </span>
-                  )}
-                </div>
-
-                <p className="text-muted mt-2 text-sm">
-                  Endpoint: <code>GET /api/health</code>
-                </p>
-
-                <p className="mt-2 text-sm" role="status" aria-live="polite">
-                  {health.phase === 'loading' && 'Contacting backend server...'}
-                  {health.phase === 'ok' &&
-                    `Responded ok in ${health.latencyMs} ms at ${health.checkedAt}.`}
-                  {health.phase === 'error' && `${health.message} (${health.checkedAt}).`}
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void checkHealth()}
-                disabled={health.phase === 'loading'}
-                className="btn-primary inline-flex w-full cursor-pointer items-center justify-center rounded-xl px-4 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-              >
-                {health.phase === 'loading' ? 'Checking...' : 'Check health'}
-              </button>
-            </article>
-
-            <article className="surface-card flex flex-col justify-between gap-4 rounded-2xl p-5">
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-base font-semibold">WebSocket Stream</h3>
-                  {wsState.status === 'connecting' && (
-                    <span className="badge-warn rounded-full px-2.5 py-0.5 text-xs font-medium">
-                      Connecting
-                    </span>
-                  )}
-                  {wsState.status === 'open' && (
-                    <span className="badge-ok rounded-full px-2.5 py-0.5 text-xs font-medium">
-                      Connected
-                    </span>
-                  )}
-                  {(wsState.status === 'closed' || wsState.status === 'error') && (
-                    <span className="badge-err rounded-full px-2.5 py-0.5 text-xs font-medium">
-                      Disconnected
-                    </span>
-                  )}
-                </div>
-
-                <p className="text-muted mt-2 text-sm">
-                  Channel: <code>/ws</code>
-                </p>
-
-                <p className="mt-2 text-sm" role="status" aria-live="polite">
-                  {wsState.status === 'connecting' && 'Opening native WebSocket connection...'}
-                  {wsState.status === 'open' &&
-                    `Node: ${wsState.instanceId ?? 'connecting'}${
-                      wsState.lastPongAt ? ` · Last pong ${wsState.lastPongAt}` : ''
-                    }`}
-                  {wsState.status === 'closed' && 'Connection closed. Start backend to connect.'}
-                  {wsState.status === 'error' && 'WebSocket connection error.'}
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleSendPing}
-                disabled={wsState.status !== 'open'}
-                className="btn-secondary inline-flex w-full cursor-pointer items-center justify-center rounded-xl px-4 py-2.5 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
-              >
-                Send ping
-              </button>
-            </article>
-          </div>
-        </section>
-
-        <section className="surface-card rounded-2xl p-5" aria-labelledby="stack-heading">
-          <h2 id="stack-heading" className="text-lg font-semibold tracking-tight">
-            Workspace Stack
-          </h2>
-          <dl className="mt-3 grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">
-            <div className="surface-muted rounded-xl p-3">
-              <dt className="text-muted text-xs font-medium uppercase">Backend</dt>
-              <dd className="mt-1 font-medium">
-                Express, native <code>ws</code>, Prisma, ioredis, Zod, JWT
-              </dd>
-            </div>
-            <div className="surface-muted rounded-xl p-3">
-              <dt className="text-muted text-xs font-medium uppercase">Frontend</dt>
-              <dd className="mt-1 font-medium">Vite, React, TypeScript, Tailwind CSS</dd>
-            </div>
-            <div className="surface-muted rounded-xl p-3">
-              <dt className="text-muted text-xs font-medium uppercase">PostgreSQL</dt>
-              <dd className="mt-1 font-medium">
-                <code>postgres:16-alpine</code> via Docker Compose
-              </dd>
-            </div>
-            <div className="surface-muted rounded-xl p-3">
-              <dt className="text-muted text-xs font-medium uppercase">Redis</dt>
-              <dd className="mt-1 font-medium">
-                <code>redis:7-alpine</code> via Docker Compose
-              </dd>
-            </div>
-          </dl>
-        </section>
       </main>
 
+      <AuthModal
+        open={authModalOpen}
+        onClose={() => setAuthModalOpen(false)}
+        user={auth.user}
+        onLogin={auth.login}
+        onSignup={auth.signup}
+        onLogout={auth.logout}
+      />
+
       <footer className="page-shell border-t border-[var(--border-subtle)] py-4 text-center text-xs text-[var(--text-secondary)]">
-        Krikbuzz Live &bull; Starter Monorepo
+        Krikbuzz Live &bull; Live updates over native WebSocket
       </footer>
     </div>
   );
